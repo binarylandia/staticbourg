@@ -4,6 +4,8 @@ set -euo pipefail
 trap "exit" INT
 # shellcheck source=./../lib/utils.sh
 source "${BASH_SOURCE%/*}/../lib/utils.sh"
+# shellcheck source=./../lib/cache.sh
+source "${BASH_SOURCE%/*}/../lib/cache.sh"
 
 CROSS_COMPILE="${CROSS_COMPILE:?}"
 PROJECT_DOCKER_REPO="binarylandia/staticbourg"
@@ -113,12 +115,11 @@ docker_repo_name_safe="${PROJECT_DOCKER_REPO//\//-}"
 docker_image_tag="${CROSS_COMPILE}-${docker_file_hash}"
 docker_container_name="${docker_repo_name_safe}-${docker_image_tag}-$(datetime_ms_safe)-$(random_string 8)"
 
-if ! docker inspect --format '{{.Id}}' "${PROJECT_DOCKER_REPO}:${docker_image_tag}" &>/dev/null || [ -n "${DOCKER_FORCE_REBUILD:-}" ]; then
+image="${PROJECT_DOCKER_REPO}:${docker_image_tag}"
+if ! docker inspect --format '{{.Id}}' "${image}" &>/dev/null || [ -n "${DOCKER_FORCE_REBUILD:-}" ]; then
   export BUILDKIT_PROGRESS=plain
   export PROGRESS_NO_TRUNC=1
-  docker buildx build \
-    --file="$(project_root)/${dockerfile}" \
-    --tag="${PROJECT_DOCKER_REPO}:${docker_image_tag}" \
+  build_image "$(project_root)/${dockerfile}" "${image}" \
     --network=host \
     --build-arg="UID=$(id -u)" \
     --build-arg="GID=$(id -g)" \
@@ -132,11 +133,25 @@ if ! docker inspect --format '{{.Id}}' "${PROJECT_DOCKER_REPO}:${docker_image_ta
     --build-arg="CROSS_GCC_TRIPLET=${CROSS_GCC_TRIPLET:-}" \
     --build-arg="CROSS_MINGW_TRIPLET=${CROSS_MINGW_TRIPLET:-}" \
     --build-arg="CROSS_MACOS_DEPLOYMENT_TARGET=${CROSS_MACOS_DEPLOYMENT_TARGET:-}" \
-    --build-arg="CROSS_RUNNER=${CROSS_RUNNER:-}" \
-    --load \
-    . >/dev/null
-
+    --build-arg="CROSS_RUNNER=${CROSS_RUNNER:-}"
 fi
+
+# The build caches below the cache root of this checkout (see dev/lib/cache.sh):
+# ccache, when the image has it, and the verified downloads of fetch_verified.
+root="$(cache_root "$(project_root)")"
+sources_dir="$(cache_dir "${root}" container sources)"
+# shellcheck disable=SC2034 # read through a name reference in tool_cache_mounts
+declare -A tool_cache_targets=(["ccache"]="/compiler-cache")
+cache_flags=(
+  --mount="type=bind,source=${sources_dir},target=/sources"
+  --env="SOURCES_CACHE_DIR=/sources"
+  --env="CCACHE_DIR=/compiler-cache"
+  --env="CCACHE_MAXSIZE=50G"
+  --env="CCACHE_NOCOMPRESS=1"
+  --env="CCACHE_FILECLONE=1"
+  --env="CCACHE_HASHDIR=1"
+)
+tool_cache_mounts cache_flags tool_cache_targets "${image}" "${root}"
 
 # shellcheck disable=SC2046
 docker run --rm $(tty -s && echo "-it") \
@@ -163,5 +178,7 @@ docker run --rm $(tty -s && echo "-it") \
   --env="TZ=Etc/UTC" \
   --env="LANG=C.UTF-8" \
   --ulimit="core=0" \
-  "${PROJECT_DOCKER_REPO}:${docker_image_tag}" \
+  --network="${DOCKER_RUN_NETWORK:-bridge}" \
+  "${cache_flags[@]}" \
+  "${image}" \
   bash -c "${*:-bash}"

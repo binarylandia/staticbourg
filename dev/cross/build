@@ -34,9 +34,6 @@ function build() {
   done
   : "${CC:?"The image names no C compiler for ${CROSS_COMPILE} (CC_${CROSS_COMPILE})"}"
 
-  declare -x CCACHE_DIR="$(get_cache_dir "${CROSS_COMPILE}")/ccache"
-  declare -x CCACHE_NOCOMPRESS="1"
-  declare -x CCACHE_MAXSIZE="50G"
   declare -x CMAKE_C_COMPILER_LAUNCHER="ccache"
   declare -x CMAKE_CXX_COMPILER_LAUNCHER="ccache"
 

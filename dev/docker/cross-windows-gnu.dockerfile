@@ -8,7 +8,7 @@
 # helpers of libgcc that the MinGW GCC of the consumers links, as in the TreeTime
 # Windows 7 image. clang compiles and links for the build machine on the glibc
 # 2.17 sysroot of a crosstool-NG GCC 16 toolchain.
-FROM debian:13.7-slim@sha256:62bd423aeee912639ca8ee681c2b762cb3e25137e0a92b20be455898a9f034ad
+FROM debian:13.7-slim@sha256:62bd423aeee912639ca8ee681c2b762cb3e25137e0a92b20be455898a9f034ad AS base
 
 SHELL ["bash", "-euxo", "pipefail", "-c"]
 
@@ -64,6 +64,18 @@ RUN set -euxo pipefail >/dev/null \
 && apt-get clean autoclean >/dev/null \
 && apt-get autoremove --yes >/dev/null \
 && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
+
+# The identity of each cached tool of this image, one file per tool with the line
+# "<tool> <version> <sha256>". The build wrapper reads the stage
+# tool-digests-out first and puts the values on the image as labels, which name
+# the cache folder of each tool.
+FROM base AS tool-digests
+RUN mkdir /digests \
+&& printf 'ccache %s %s\n' "$(dpkg-query -W -f='${Version}' ccache)" "$(sha256sum /usr/bin/ccache | cut -d' ' -f1)" >/digests/ccache
+
+FROM tool-digests AS tool-digests-out
+
+FROM base
 
 COPY --link "dev/docker/files/distrust-compromised-roots" "/"
 RUN /distrust-compromised-roots

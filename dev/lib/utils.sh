@@ -124,11 +124,60 @@ function get_build_dir() {
 }
 export -f get_build_dir
 
-function get_cache_dir() {
-  local target="${1:-}"
-  abspath "$(project_root)/.cache/docker${target:+"-${target}"}"
+# Print the value of a label of a local image, or nothing when it has none.
+function image_label() {
+  local image="${1:?image}"
+  local label="${2:?label}"
+  docker image inspect --format="{{index .Config.Labels \"${label}\"}}" "${image}"
 }
-export -f get_cache_dir
+
+# Build an image and label the identities read from its tool stage.
+function build_image() {
+  local dockerfile="${1:?Dockerfile}"
+  local tag="${2:?tag}"
+  shift 2
+  local label_flags=()
+  if grep -qx 'FROM tool-digests AS tool-digests-out' "${dockerfile}"; then
+    local digests tool version sha256
+    docker build --file="${dockerfile}" "$@" \
+      --target=tool-digests-out --tag="${tag}-identities" . >&2
+    digests="$(docker run --rm --entrypoint=bash "${tag}-identities" -c 'cat /digests/*')"
+    while read -r tool version sha256; do
+      if [[ ! "${tool}" =~ ^[a-z0-9-]+$ || -z "${version}" || ! "${sha256}" =~ ^[0-9a-f]{64}$ ]]; then
+        err "The stage tool-digests-out of ${dockerfile} gave an invalid line: '${tool} ${version} ${sha256}'"
+        return 1
+      fi
+      label_flags+=(
+        --label="binarylandia.${tool}.version=${version}"
+        --label="binarylandia.${tool}.sha256=${sha256}"
+      )
+    done <<<"${digests}"
+  fi
+  docker build --file="${dockerfile}" "$@" "${label_flags[@]}" \
+    --tag="${tag}" . >/dev/null
+}
+
+# Append to the array that the first argument names a docker run mount of the
+# cache folder of each tool in the associative array that the second argument
+# names (tool name to container path), for each of those tools that the image
+# labels (see build_image), below the given cache root. A tool that the image
+# does not label has no cache in it.
+function tool_cache_mounts() {
+  local -n flags="${1:?array name}"
+  local -n targets="${2:?associative array name}"
+  local image="${3:?image}"
+  local root="${4:?cache root}"
+  local tool version sha256 dir
+  for tool in "${!targets[@]}"; do
+    version="$(image_label "${image}" "binarylandia.${tool}.version")"
+    if [[ -z "${version}" ]]; then
+      continue
+    fi
+    sha256="$(image_label "${image}" "binarylandia.${tool}.sha256")"
+    dir="$(cache_dir "${root}" container "${tool}" "${version}" "${sha256}")"
+    flags+=(--mount="type=bind,source=${dir},target=${targets[${tool}]}")
+  done
+}
 
 function get_test_dir() {
   local target="${1:-}"
@@ -242,14 +291,11 @@ function fetch_verified_tarball() {
       members+=("${top}/${part}")
     done
   fi
-  local expected actual tmp
+  local expected tmp
   expected="$(recorded_sha256 "${url}" "${checksums}")"
   tmp="$(mktemp)"
-  curl -fsSL --retry 3 -o "${tmp}" "${url}"
-  actual="$(sha256sum "${tmp}" | cut -d' ' -f1)"
-  if [[ "${actual}" != "${expected}" ]]; then
+  if ! fetch_verified "${url}" "${expected}" "${tmp}"; then
     rm -f "${tmp}"
-    err "Checksum mismatch for ${url}: expected ${expected}, got ${actual}"
     return 1
   fi
   rm -rf "${dest_dir}"
@@ -258,6 +304,50 @@ function fetch_verified_tarball() {
   rm -f "${tmp}"
 }
 export -f fetch_verified_tarball
+
+# Write the download of a URL with the given sha256 to a file, or fail.
+# SOURCES_CACHE_DIR, when set, keeps each verified download as
+# <SOURCES_CACHE_DIR>/<sha256>, so later builds of every worktree of the clone
+# take it from there without the network. A download goes to a temporary file
+# in that folder and gets its name only after the check, so builds that run at
+# the same time never see a partial or unverified file.
+function fetch_verified() {
+  local url="${1:?url}"
+  local expected="${2:?sha256}"
+  local out="${3:?output file}"
+  local dir="${SOURCES_CACHE_DIR:-}"
+  local cached="${dir:+${dir}/${expected}}"
+  if [[ -n "${cached}" && -f "${cached}" ]] && sha256_matches "${cached}" "${expected}"; then
+    cp --reflink=auto -- "${cached}" "${out}"
+    return
+  fi
+  local tmp
+  tmp="$(mktemp ${dir:+"--tmpdir=${dir}"})"
+  if ! curl -fsSL --retry 3 -o "${tmp}" "${url}"; then
+    rm -f "${tmp}"
+    err "Downloading ${url} failed"
+    return 1
+  fi
+  if ! sha256_matches "${tmp}" "${expected}"; then
+    err "Checksum mismatch for ${url}: expected ${expected}, got $(sha256sum "${tmp}" | cut -d' ' -f1)"
+    rm -f "${tmp}"
+    return 1
+  fi
+  if [[ -n "${cached}" ]]; then
+    mv -f -- "${tmp}" "${cached}"
+    cp --reflink=auto -- "${cached}" "${out}"
+  else
+    mv -f -- "${tmp}" "${out}"
+  fi
+}
+export -f fetch_verified
+
+function sha256_matches() {
+  local file="${1:?file}"
+  local expected="${2:?sha256}"
+  [[ "$(sha256sum "${file}" | cut -d' ' -f1)" == "${expected}" ]]
+}
+export -f sha256_matches
 
 # Print the sha256 of a download that a checksums file records (lines of
 # "<sha256>  <file name>", keyed by the file name of the URL), or fail.

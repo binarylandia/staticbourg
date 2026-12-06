@@ -16,6 +16,16 @@ WebAssembly, every library except openmp, in the plain and the threaded (`mt`) v
 
 `--target=<triple>` selects targets, and `--serial` builds one target at a time. The archives go to `.out/<build time>/`; set `BUILD_TIME` to give several runs one build time.
 
+### Build caches
+
+The builds keep their caches in `.cache/` of the main checkout, which all worktrees of the clone share: ccache of each build image, and the verified source archives. The cache folder of a tool carries its version and the start of its sha256, so a changed tool starts with a new cache. Any cache folder can be deleted; the next build is then only slower.
+
+The old `.cache/docker-<target>/ccache/` folders are safe to delete. Ccache has a 50 GB limit. Verified downloads use `container/sources/` without a version folder because each archive is checked by sha256.
+
+#### Optional: another cache folder
+
+Set `CACHE_ROOT_COMMAND` to a program that prints a cache folder for a checkout path; the build scripts then keep their caches there. They run `"$CACHE_ROOT_COMMAND" <checkout path>`: one absolute folder on stdout selects that folder, no output keeps `.cache/` of the main checkout, and any other result stops the build with the message of the program.
+
 ## Release
 
 One build of every task and target with one `BUILD_TIME`, then:
@@ -35,18 +45,18 @@ Cross-compiles common C libraries as static archives for Linux, macOS, and Windo
 
 The toolchains are binarylandia releases, the same as in the [TreeTime](https://github.com/neherlab/treetime) builds that link the archives:
 
-| Target | Compiler | C runtime | OS level | CPU baseline |
-| --- | --- | --- | --- | --- |
-| `x86_64-unknown-linux-gnu` | clang of LLVM 23.1.4 on the GCC 16.2.0 toolchain | glibc 2.17 | | `-march=x86-64-v2` |
-| `aarch64-unknown-linux-gnu` | clang of LLVM 23.1.4 on the GCC 16.2.0 toolchain | glibc 2.17 | | `-march=armv8-a -moutline-atomics` |
-| `x86_64-unknown-linux-musl` | clang of LLVM 23.1.4 on the GCC 16.2.0 toolchain | musl 1.2.6 | | `-march=x86-64-v2` |
-| `aarch64-unknown-linux-musl` | clang of LLVM 23.1.4 on the GCC 16.2.0 toolchain | musl 1.2.6 | | `-march=armv8-a -moutline-atomics` |
-| `x86_64-apple-darwin` | osxcross (macOS 11.1 SDK) on LLVM 23.1.4 | | macOS 10.12 | `-march=x86-64-v2` |
-| `aarch64-apple-darwin` | osxcross (macOS 11.1 SDK) on LLVM 23.1.4 | | macOS 11.0 | `-mcpu=apple-m1` |
-| `x86_64-pc-windows-gnullvm` | llvm-mingw 23.1.4 | UCRT | | `-march=x86-64-v2` |
-| `aarch64-pc-windows-gnullvm` | llvm-mingw 23.1.4 | UCRT | | `-march=armv8-a+lse` |
-| `x86_64-pc-windows-gnu` | clang of LLVM 23.1.4 on the MinGW GCC 16.2.0 toolchain | msvcrt | Windows 7 (`_WIN32_WINNT=0x0601`) | `-march=x86-64-v2` |
-| `wasm32-unknown-emscripten` | Emscripten 6.0.13 | | | |
+| Target                       | Compiler                                               | C runtime  | OS level                          | CPU baseline                       |
+| ---------------------------- | ------------------------------------------------------ | ---------- | --------------------------------- | ---------------------------------- |
+| `x86_64-unknown-linux-gnu`   | clang of LLVM 23.1.4 on the GCC 16.2.0 toolchain       | glibc 2.17 |                                   | `-march=x86-64-v2`                 |
+| `aarch64-unknown-linux-gnu`  | clang of LLVM 23.1.4 on the GCC 16.2.0 toolchain       | glibc 2.17 |                                   | `-march=armv8-a -moutline-atomics` |
+| `x86_64-unknown-linux-musl`  | clang of LLVM 23.1.4 on the GCC 16.2.0 toolchain       | musl 1.2.6 |                                   | `-march=x86-64-v2`                 |
+| `aarch64-unknown-linux-musl` | clang of LLVM 23.1.4 on the GCC 16.2.0 toolchain       | musl 1.2.6 |                                   | `-march=armv8-a -moutline-atomics` |
+| `x86_64-apple-darwin`        | osxcross (macOS 11.1 SDK) on LLVM 23.1.4               |            | macOS 10.12                       | `-march=x86-64-v2`                 |
+| `aarch64-apple-darwin`       | osxcross (macOS 11.1 SDK) on LLVM 23.1.4               |            | macOS 11.0                        | `-mcpu=apple-m1`                   |
+| `x86_64-pc-windows-gnullvm`  | llvm-mingw 23.1.4                                      | UCRT       |                                   | `-march=x86-64-v2`                 |
+| `aarch64-pc-windows-gnullvm` | llvm-mingw 23.1.4                                      | UCRT       |                                   | `-march=armv8-a+lse`               |
+| `x86_64-pc-windows-gnu`      | clang of LLVM 23.1.4 on the MinGW GCC 16.2.0 toolchain | msvcrt     | Windows 7 (`_WIN32_WINNT=0x0601`) | `-march=x86-64-v2`                 |
+| `wasm32-unknown-emscripten`  | Emscripten 6.0.13                                      |            |                                   |                                    |
 
 The toolchain archives are pinned with their sha256 in `dev/docker/files/`. The x86_64 and arm64 Linux baselines let the archives run on every CPU that their consumers support: x86-64-v2 has no AVX, and Armv8.0 runs on Cortex-A53 and Cortex-A72 cores, with LSE atomics through the outline atomics helpers where the CPU has them. Windows on Arm requires LSE, and the Windows targets have no outline atomics helpers.
 
