@@ -1,0 +1,33 @@
+Defect: libomp counts the processors of every processor group of Windows only on x86_64 (KMP_GROUP_AFFINITY in kmp_os.h). On Arm64 Windows it counts only the group of the process (GetSystemInfo), so on a machine with more than 64 logical processors omp_get_num_procs() and the default team size cover one group only. The group code calls only Windows functions that exist on Arm64 and loads them at run time. This patch enables it for aarch64, and resets its function pointers at shutdown under the same condition.
+Upstream status: not reported upstream.
+Version-bump check: build aarch64-pc-windows-gnullvm with this patch; drop it when kmp_os.h of the new version defines KMP_GROUP_AFFINITY for aarch64 Windows.
+
+--- a/openmp/runtime/src/kmp_os.h
++++ b/openmp/runtime/src/kmp_os.h
+@@ -79,7 +79,7 @@
+      KMP_OS_DRAGONFLY || KMP_OS_AIX) &&                                        \
+     !KMP_OS_WASI && !KMP_OS_EMSCRIPTEN
+ #define KMP_AFFINITY_SUPPORTED 1
+-#if KMP_OS_WINDOWS && KMP_ARCH_X86_64
++#if KMP_OS_WINDOWS && (KMP_ARCH_X86_64 || KMP_ARCH_AARCH64)
+ #define KMP_GROUP_AFFINITY 1
+ #else
+ #define KMP_GROUP_AFFINITY 0
+--- a/openmp/runtime/src/z_Windows_NT_util.cpp
++++ b/openmp/runtime/src/z_Windows_NT_util.cpp
+@@ -911,13 +911,13 @@
+   ntdll = NULL;
+   NtQuerySystemInformation = NULL;
+ 
+-#if KMP_ARCH_X86_64
++#if KMP_GROUP_AFFINITY
+   kernel32 = NULL;
+   __kmp_GetActiveProcessorCount = NULL;
+   __kmp_GetActiveProcessorGroupCount = NULL;
+   __kmp_GetThreadGroupAffinity = NULL;
+   __kmp_SetThreadGroupAffinity = NULL;
+-#endif // KMP_ARCH_X86_64
++#endif // KMP_GROUP_AFFINITY
+ 
+   __kmp_init_runtime = FALSE;
+ }

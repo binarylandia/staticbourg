@@ -1,0 +1,36 @@
+Defect: the CMake build of libomp refuses a static library on Windows ("Static libraries requested but not available on Windows") and names the Windows archive after the import library of the DLL, although the runtime supports static linking on Windows: it keeps thread ids in TLS, reclaims the slots of exited root threads, and shuts down through atexit. This patch removes the refusal and sets the import library name only for the shared library. It is 002-hacks-for-static-linking.patch of MSYS2 (https://github.com/msys2/MINGW-packages/blob/master/mingw-w64-openmp/002-hacks-for-static-linking.patch, msys2/MINGW-packages#11546), which MSYS2 ships for its static libomp on x86_64 and Arm64 Windows.
+Upstream status: requested in https://github.com/llvm/llvm-project/issues/115997, which has no maintainer answer.
+Version-bump check: build the Windows targets and confirm that lib/libomp.a exists, and that a static C++ program with `#pragma omp parallel` links against it, imports only system DLLs, and runs under Wine; drop this patch when CMake accepts LIBOMP_ENABLE_SHARED=OFF on Windows.
+
+--- a/openmp/runtime/CMakeLists.txt
++++ b/openmp/runtime/CMakeLists.txt
+@@ -341,10 +341,6 @@
+   set(LIBOMP_ENABLE_SHARED FALSE)
+ endif()
+ 
+-if(WIN32 AND NOT LIBOMP_ENABLE_SHARED)
+-  libomp_error_say("Static libraries requested but not available on Windows")
+-endif()
+-
+ if(LIBOMP_USE_ITT_NOTIFY AND NOT LIBOMP_ENABLE_SHARED)
+   message(STATUS "ITT Notify not supported for static libraries - forcing ITT Notify off")
+   set(LIBOMP_USE_ITT_NOTIFY FALSE)
+--- a/openmp/runtime/src/CMakeLists.txt
++++ b/openmp/runtime/src/CMakeLists.txt
+@@ -331,14 +331,14 @@
+       set(LIBOMP_IMP_LIB_FILE ${LIBOMP_DEFAULT_LIB_NAME}${CMAKE_IMPORT_LIBRARY_SUFFIX})
+       set(LIBOMP_GENERATED_IMP_LIB_FILENAME ${LIBOMP_DEFAULT_LIB_NAME}${LIBOMP_LIBRARY_SUFFIX}${CMAKE_STATIC_LIBRARY_SUFFIX})
+     endif()
+-  else()
++  elseif(LIBOMP_ENABLE_SHARED)
+     set(LIBOMP_IMP_LIB_FILE ${LIBOMP_LIB_NAME}${CMAKE_IMPORT_LIBRARY_SUFFIX})
+     set(LIBOMP_GENERATED_IMP_LIB_FILENAME ${LIBOMP_LIB_FILE}${CMAKE_STATIC_LIBRARY_SUFFIX})
++    set_target_properties(omp PROPERTIES ARCHIVE_OUTPUT_NAME ${LIBOMP_GENERATED_IMP_LIB_FILENAME})
+   endif()
+   set_target_properties(omp PROPERTIES
+     VERSION ${LIBOMP_VERSION_MAJOR}.${LIBOMP_VERSION_MINOR} # uses /version flag
+     IMPORT_PREFIX "" IMPORT_SUFFIX "" # control generated import library name when building omp
+-    ARCHIVE_OUTPUT_NAME ${LIBOMP_GENERATED_IMP_LIB_FILENAME}
+   )
+ 
+   set(LIBOMP_IMP_LIB_TARGET omp)

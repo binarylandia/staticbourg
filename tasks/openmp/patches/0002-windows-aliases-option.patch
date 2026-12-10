@@ -1,0 +1,33 @@
+Defect: on Windows, the install step of libomp copies the library to the libiomp5md aliases even when LIBOMP_INSTALL_ALIASES is OFF, while the other systems honor the option. For a static library the import library name is empty, so the copy fails with `Error copying file "" to "libiomp5md.a"`. This patch makes the Windows aliases depend on LIBOMP_INSTALL_ALIASES, as on the other systems.
+Upstream status: not reported upstream; it matters only with 0001-windows-static-library.patch, because a shared build has an import library to copy.
+Version-bump check: build the Windows targets and confirm that the install log has no "Error copying file" and that the install folder has no libiomp5md file; drop this patch when the Windows aliases depend on LIBOMP_INSTALL_ALIASES.
+
+--- a/openmp/runtime/src/CMakeLists.txt
++++ b/openmp/runtime/src/CMakeLists.txt
+@@ -418,15 +418,17 @@
+     install(TARGETS omp ${export_to_llvmexports} RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT openmp)
+   endif()
+   install(TARGETS ${LIBOMP_IMP_LIB_TARGET} ARCHIVE DESTINATION "${OPENMP_INSTALL_LIBDIR}" COMPONENT openmp)
+-  # Create aliases (regular copies) of the library for backwards compatibility
+-  set(LIBOMP_ALIASES "libiomp5md")
+-  foreach(alias IN LISTS LIBOMP_ALIASES)
+-    install(CODE "execute_process(COMMAND \"\${CMAKE_COMMAND}\" -E copy \"${LIBOMP_LIB_FILE}\"
+-      \"${alias}${LIBOMP_LIBRARY_SUFFIX}\" WORKING_DIRECTORY \"${CMAKE_INSTALL_FULL_BINDIR}\")" COMPONENT openmp)
+-    extend_path(outdir "${CMAKE_INSTALL_PREFIX}" "${OPENMP_INSTALL_LIBDIR}")
+-    install(CODE "execute_process(COMMAND \"\${CMAKE_COMMAND}\" -E copy \"${LIBOMP_IMP_LIB_FILE}\"
+-      \"${alias}${CMAKE_STATIC_LIBRARY_SUFFIX}\" WORKING_DIRECTORY \"${outdir}\")" COMPONENT openmp)
+-  endforeach()
++  if(LIBOMP_INSTALL_ALIASES)
++    # Create aliases (regular copies) of the library for backwards compatibility
++    set(LIBOMP_ALIASES "libiomp5md")
++    foreach(alias IN LISTS LIBOMP_ALIASES)
++      install(CODE "execute_process(COMMAND \"\${CMAKE_COMMAND}\" -E copy \"${LIBOMP_LIB_FILE}\"
++        \"${alias}${LIBOMP_LIBRARY_SUFFIX}\" WORKING_DIRECTORY \"${CMAKE_INSTALL_FULL_BINDIR}\")" COMPONENT openmp)
++      extend_path(outdir "${CMAKE_INSTALL_PREFIX}" "${OPENMP_INSTALL_LIBDIR}")
++      install(CODE "execute_process(COMMAND \"\${CMAKE_COMMAND}\" -E copy \"${LIBOMP_IMP_LIB_FILE}\"
++        \"${alias}${CMAKE_STATIC_LIBRARY_SUFFIX}\" WORKING_DIRECTORY \"${outdir}\")" COMPONENT openmp)
++    endforeach()
++  endif()
+ else()
+ 
+   install(TARGETS omp ${export_to_llvmexports} ${LIBOMP_INSTALL_KIND} DESTINATION "${OPENMP_INSTALL_LIBDIR}" COMPONENT openmp)

@@ -91,7 +91,7 @@ OpenSSL finds its configuration file and the default trust store (`cert.pem` and
 - Sources downloaded from the upstream releases and verified by sha256 (`tasks/<name>/checksums`)
 - Multiple compression formats (xz, gzip, zstd)
 - WebAssembly archives of every library except openmp for Emscripten, built with `emcc`: the plain variant without threads, and the `mt` variant (`<library>-<version>-static-mt-...`) compiled with `-pthread` for modules with threads, because wasm-ld rejects the objects of the plain variant in a link with shared memory. Emscripten has no ABI guarantee between versions, so these archives link only with the Emscripten version in their name (`wasm32-unknown-emscripten.6.0.13`), which `share/emscripten-version.txt` also records
-- openmp: the static OpenMP runtime of LLVM (`libomp.a`, `omp.h`, `openmp.pc`) for the Linux and macOS targets, the same LLVM version as the clang of the images. clang compiles `-fopenmp` code into calls of this runtime. LLVM builds no static libomp for Windows, so the Windows targets have no openmp archive (`tasks/openmp/targets`)
+- openmp: the static OpenMP runtime of LLVM (`libomp.a`, `omp.h`, `openmp.pc`) for every native target, the same LLVM version as the clang of the images. clang compiles `-fopenmp` code into calls of this runtime; link it with `-lomp`. On Windows the runtime calls only the Windows API (`kernel32.dll`) and loads its processor-group functions at run time, so the msvcrt archive also serves Windows 7. LLVM's CMake builds no static libomp for Windows; the patches of the task (`tasks/openmp/patches/`, the static-library patch of MSYS2) enable it, and let the Arm64 Windows runtime count every processor group, as on x64
 
 ## Use Cases
 

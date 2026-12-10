@@ -10,8 +10,11 @@
 # - The version is the LLVM of the build images, so the runtime matches the
 #   clang that compiles the programs
 # - No libgomp or libiomp5 aliases, which would hide libgomp of GCC
-# - tasks/openmp/targets lists the targets: LLVM builds no static libomp for
-#   Windows
+# - patches/ lets CMake build the static library for Windows, which the runtime
+#   supports and LLVM's CMake refuses, and counts the processor groups of Arm64
+#   Windows as on x64 Windows
+# - On Windows the runtime calls only the Windows API, and llvm-ml assembles its
+#   x86_64 assembly
 #
 # shellcheck disable=SC2155
 set -euo pipefail
@@ -40,8 +43,24 @@ mkdir -p "${build_dir}"
 fetch_verified_tarball "${SOURCE_URL}" "${task_dir}/checksums" "${src_dir}" \
   cmake runtimes llvm/cmake llvm/utils/llvm-lit third-party openmp
 
+windows_args=()
+case "${CROSS_COMPILE}" in
+x86_64-*-windows-*)
+  windows_args=(-DCMAKE_ASM_MASM_COMPILER="llvm-ml" -DLIBOMP_ASMFLAGS="-m64")
+  ;;
+*-windows-*)
+  # CMake enables MASM for every Windows target, also where the runtime has no
+  # MASM sources.
+  windows_args=(-DCMAKE_ASM_MASM_COMPILER="llvm-ml")
+  ;;
+esac
+
 pushd "${src_dir}" >/dev/null
 {
+  for patch_file in "${task_dir}/patches/"*.patch; do
+    nicely patch --fuzz=0 -p1 -i "${patch_file}" 2>&1 | log "${build_dir}/build.log"
+  done
+
   cmake_configure "runtimes" "build" \
     -Wno-dev -Wno-deprecated \
     -DCMAKE_INSTALL_PREFIX="${install_dir}" \
@@ -57,6 +76,7 @@ pushd "${src_dir}" >/dev/null
     -DLIBOMP_OMPD_SUPPORT="OFF" \
     -DOPENMP_ENABLE_LIBOMPTARGET="OFF" \
     -DOPENMP_ENABLE_OMPT_TOOLS="OFF" \
+    "${windows_args[@]}" \
     2>&1 | log "${build_dir}/build.log"
 
   nicely cmake --build "build" --parallel="${JOBS}" 2>&1 | log "${build_dir}/build.log"
@@ -65,11 +85,13 @@ pushd "${src_dir}" >/dev/null
   test -f "${install_dir}/lib/libomp.a"
   test -f "${install_dir}/include/omp.h"
 
-  # libomp calls pthreads and, on Linux, dlsym.
-  libs_private="-lpthread"
-  if [[ "${CROSS_COMPILE}" == *-linux-* ]]; then
-    libs_private="-lpthread -ldl"
-  fi
+  # libomp calls pthreads and, on Linux, dlsym; on Windows only kernel32.dll,
+  # which every program links.
+  case "${CROSS_COMPILE}" in
+  *-linux-*) libs_private="-lpthread -ldl" ;;
+  *-windows-*) libs_private="" ;;
+  *) libs_private="-lpthread" ;;
+  esac
   mkdir -p "${install_dir}/lib/pkgconfig"
   cat <<PC >"${install_dir}/lib/pkgconfig/openmp.pc"
 prefix=\${pcfiledir}/../..
