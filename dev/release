@@ -363,10 +363,11 @@ main() {
   local release_id
   release_id="$(draft_release_id "${tag}" "${commit}")"
   if [[ -z "${release_id}" ]]; then
-    gh release create "${tag}" --repo="${REPO}" --draft --target="${commit}" --title="${tag}" --notes="" >/dev/null ||
+    # The id comes from the answer, because the list of releases shows a new
+    # draft only after a delay.
+    release_id="$(gh api --method POST "repos/${REPO}/releases" \
+      -f tag_name="${tag}" -f target_commitish="${commit}" -f name="${tag}" -f body="" -F draft=true --jq '.id')" ||
       fail "creating the draft release ${tag} failed"
-    release_id="$(draft_release_id "${tag}" "${commit}")"
-    [[ -n "${release_id}" ]] || fail "the draft release ${tag} is missing after its creation"
   fi
   upload_assets "${tag}" "${release_id}" "${out_dir}" "${files[@]}" SHA256SUMS manifest.json
 
