@@ -26,6 +26,12 @@
 # A published release is never changed: the script stops when the release
 # exists. A fixed archive goes into a new release.
 #
+# The files go into a draft release in batches of UPLOAD_BATCH, one batch per
+# UPLOAD_PAUSE seconds, because GitHub refuses a burst of uploads with a
+# secondary rate limit. The draft becomes the published release, and its tag
+# appears, only when it holds every file. When an upload fails, run the script
+# again: it resumes the draft and uploads only the files that the draft lacks.
+#
 # Options:
 #   --dry-run    Check and write SHA256SUMS and manifest.json, but publish
 #                nothing. A commit that no branch of origin has is reported,
@@ -42,6 +48,9 @@ trap "exit" INT
 THIS_DIR="$(dirname "$(realpath "${BASH_SOURCE[0]}")")"
 ROOT_DIR="$(realpath "${THIS_DIR}/..")"
 REPO="binarylandia/staticbourg"
+# GitHub allows about 80 content-creating requests per minute.
+UPLOAD_BATCH=40
+UPLOAD_PAUSE=60
 # shellcheck source=./lib/utils.sh
 source "${THIS_DIR}/lib/utils.sh"
 
@@ -212,6 +221,78 @@ function check_tag() {
   fi
 }
 
+# Print the id of the draft release of the tag, or nothing when there is none.
+# Fail when the draft points at another commit than the build commit.
+function draft_release_id() {
+  local tag="${1}"
+  local commit="${2}"
+  local drafts
+  drafts="$(gh api --paginate "repos/${REPO}/releases" \
+    --jq ".[] | select(.draft and .tag_name == \"${tag}\") | \"\(.id) \(.target_commitish)\"")" ||
+    fail "listing the releases of ${REPO} failed"
+  [[ -n "${drafts}" ]] || return 0
+  [[ "${drafts}" != *$'\n'* ]] || fail "${REPO} has more than one draft release ${tag}: ${drafts//$'\n'/, }"
+  local id target
+  read -r id target <<<"${drafts}"
+  [[ "${target}" == "${commit}" ]] || fail "the draft release ${tag} (${id}) points at ${target}, not at the build commit ${commit}; delete it and run again"
+  printf '%s' "${id}"
+}
+
+# Upload the files of out_dir that the draft release lacks, in paced batches.
+# An asset whose size differs from the file, or that is no file of the release,
+# is deleted first, so a rerun replaces a partial upload.
+function upload_assets() {
+  local tag="${1}"
+  local release_id="${2}"
+  local out_dir="${3}"
+  shift 3
+  local files=("$@")
+
+  local -A sizes=()
+  local file
+  for file in "${files[@]}"; do
+    sizes["${file}"]="$(stat -c '%s' "${out_dir}/${file}")"
+  done
+
+  local assets
+  assets="$(gh api --paginate "repos/${REPO}/releases/${release_id}/assets" --jq '.[] | "\(.id) \(.size) \(.name)"')" ||
+    fail "listing the assets of the draft release ${tag} failed"
+  local -A present=()
+  local id size name
+  while read -r id size name; do
+    [[ -n "${id}" ]] || continue
+    if [[ "${sizes[${name}]:-}" == "${size}" ]]; then
+      present["${name}"]=1
+    else
+      gh api --method DELETE "repos/${REPO}/releases/assets/${id}" >/dev/null ||
+        fail "deleting the asset ${name} of the draft release ${tag} failed"
+    fi
+  done <<<"${assets}"
+
+  local missing=()
+  for file in "${files[@]}"; do
+    [[ -n "${present[${file}]:-}" ]] || missing+=("${file}")
+  done
+  printf 'Uploading %d of %d files to the draft release %s\n' "${#missing[@]}" "${#files[@]}" "${tag}" >&2
+  local i
+  for ((i = 0; i < ${#missing[@]}; i += UPLOAD_BATCH)); do
+    if ((i > 0)); then
+      sleep "${UPLOAD_PAUSE}"
+    fi
+    (cd "${out_dir}" && gh release upload "${tag}" --repo="${REPO}" -- "${missing[@]:i:UPLOAD_BATCH}") ||
+      fail "uploading to the draft release ${tag} failed; run the script again to resume"
+  done
+
+  local uploaded expected
+  uploaded="$(gh api --paginate "repos/${REPO}/releases/${release_id}/assets" --jq '.[] | "\(.name) \(.size)"' | LC_ALL=C sort)" ||
+    fail "listing the assets of the draft release ${tag} failed"
+  expected="$(for file in "${files[@]}"; do printf '%s %s\n' "${file}" "${sizes[${file}]}"; done | LC_ALL=C sort)"
+  if [[ "${uploaded}" != "${expected}" ]]; then
+    fail "the draft release ${tag} differs from the files of ${out_dir}:
+$(diff <(printf '%s\n' "${expected}") <(printf '%s\n' "${uploaded}") || true)"
+  fi
+}
+
 main() {
   show_help() {
     sed -n '2,${/^#/!q; s/^# \?//p}' "${BASH_SOURCE[0]}" | sed "s|\$0|${0##*/}|g"
@@ -279,14 +360,20 @@ main() {
     return
   fi
 
+  local release_id
+  release_id="$(draft_release_id "${tag}" "${commit}")"
+  if [[ -z "${release_id}" ]]; then
+    gh release create "${tag}" --repo="${REPO}" --draft --target="${commit}" --title="${tag}" --notes="" >/dev/null ||
+      fail "creating the draft release ${tag} failed"
+    release_id="$(draft_release_id "${tag}" "${commit}")"
+    [[ -n "${release_id}" ]] || fail "the draft release ${tag} is missing after its creation"
+  fi
+  upload_assets "${tag}" "${release_id}" "${out_dir}" "${files[@]}" SHA256SUMS manifest.json
+
   # The tag can appear on origin after the checks above.
   check_tag "${tag}" "${commit}"
-  (cd "${out_dir}" && gh release create "${tag}" \
-    --repo="${REPO}" \
-    --target="${commit}" \
-    --title="${tag}" \
-    --notes="" \
-    -- "${files[@]}" SHA256SUMS manifest.json)
+  gh release edit "${tag}" --repo="${REPO}" --draft=false >/dev/null ||
+    fail "publishing the draft release ${tag} failed"
 
   local tag_commit
   tag_commit="$(origin_tag_commit "${tag}")"
